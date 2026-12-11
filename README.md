@@ -115,7 +115,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 155 tools by default, which is a lot of context for an
+This server registers 160 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -137,7 +137,7 @@ stops the server at startup with the list of known profiles.
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 53 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
 | `activities` | 41 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 26 | Workout library, upload, schedule and delete; the high-level builders; the calendar |
+| `workouts` | 27 | Workout library, upload, schedule and delete; the high-level builders; the calendar |
 | `training` | 38 | Training status, load, effect, VO2max, FTP, lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
@@ -173,6 +173,37 @@ Example — hand-pick tools without a profile:
 ## High-level workout tools
 
 These builder tools let an LLM create and schedule workouts without writing raw Garmin JSON.
+
+### `create_pace_run_workout`
+
+Creates a run planned in miles/km and paces: easy runs, tempo, track intervals, long runs
+with a fast finish. Distances (`"1.5mi"`, `"5km"`, `"800m"`) and paces (`"7:30/mi"`,
+`"4:40/km"`, or a range `"7:20-7:40/mi"`) are converted to Garmin's meters and
+meters-per-second, and each distance shows on the watch in the unit it was written in.
+A single pace becomes a window of ± `pace_window_seconds` (default 15). Step types are
+`warmup`, `run` (default), `cooldown`, `recovery` (easy jog) and `rest` (walking rest);
+a step with no `pace` or `hr_min`/`hr_max` has no target. Give a step `seconds` instead of
+`distance` for a timed step, or neither for one that ends on the lap button. Repeats can't
+be nested. The workout is added to the library only; schedule it with `schedule_workout`.
+
+```json
+{
+  "name": "6x800m @ 6:45/mi",
+  "steps": [
+    {"type": "warmup", "distance": "1.25mi"},
+    {"repeat": 6, "steps": [
+      {"distance": "800m", "pace": "6:45/mi"},
+      {"type": "rest", "seconds": 90}
+    ]},
+    {"type": "cooldown", "distance": "1mi"}
+  ]
+}
+```
+
+Returns: `{"status": "success", "workout_id": 1234567890, "description": "...", ...}`
+
+Pace ranges are stored with the faster speed in `targetValueOne` and the slower in
+`targetValueTwo`, the way Garmin Connect partner apps such as Runna push them.
 
 ### `create_walk_run_workout`
 

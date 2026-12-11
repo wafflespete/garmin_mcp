@@ -5,6 +5,7 @@ These tools construct the internal Garmin Connect JSON internally and delegate
 to the existing upload_workout / schedule_workout endpoints.
 """
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 # The garmin_client will be set by the main file
@@ -542,6 +543,235 @@ def build_strength_json(
     }
 
 
+# -----------------------------------------------------------------------------
+# Pace / distance run builder
+# -----------------------------------------------------------------------------
+
+METERS_PER_MILE = 1609.344
+
+# Display units for distance steps. Garmin runs the step by the meters in
+# endConditionValue either way; the unit only decides how the watch and
+# Connect show it.
+_MILE_UNIT = {"unitId": 4, "unitKey": "mile", "factor": 160934.4}
+_KILOMETER_UNIT = {"unitId": 2, "unitKey": "kilometer", "factor": 100000.0}
+_METER_UNIT = {"unitId": 1, "unitKey": "meter", "factor": 100.0}
+
+_PACE_STEP_TYPES = {
+    "warmup": (1, "warmup"),
+    "cooldown": (2, "cooldown"),
+    "run": (3, "interval"),
+    "interval": (3, "interval"),
+    "recovery": (4, "recovery"),
+    "rest": (5, "rest"),
+}
+
+_PACE_RE = re.compile(
+    r"^\s*(\d{1,2}):([0-5]\d)\s*(?:-\s*(\d{1,2}):([0-5]\d))?\s*"
+    r"(?:/\s*|per\s+)?(mi|mile|km|kilometer)?\s*$",
+    re.IGNORECASE,
+)
+_DISTANCE_RE = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*(mi|mile|miles|km|kilometer|kilometers|m|meter|meters)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_distance(text: str) -> tuple:
+    """'1.5mi' -> (meters, display unit, short label)."""
+    match = _DISTANCE_RE.match(str(text))
+    if not match:
+        raise ValueError(
+            f"Invalid distance {text!r}; use a number with mi, km or m (e.g. '1.5mi', '800m')"
+        )
+    value = float(match.group(1))
+    if value <= 0:
+        raise ValueError(f"distance {text!r} must be greater than 0")
+    unit = match.group(2).lower()
+    label = f"{value:g}"
+    if unit.startswith("mi"):
+        return value * METERS_PER_MILE, _MILE_UNIT, f"{label}mi"
+    if unit.startswith("k"):
+        return value * 1000.0, _KILOMETER_UNIT, f"{label}km"
+    return value, _METER_UNIT, f"{label}m"
+
+
+def _pace_target(text: str, window_seconds: int) -> tuple:
+    """Turn '7:30/mi' or '7:20-7:40/mi' into pace.zone step fields.
+
+    Garmin stores a pace range as two speeds in meters per second and keeps
+    them in the order given. Workouts that Garmin Connect partner apps (e.g.
+    Runna) push put the faster speed in targetValueOne and the slower one in
+    targetValueTwo, and those display correctly on the watch, so this builder
+    does the same. A single pace gets a window of +/- window_seconds.
+    """
+    match = _PACE_RE.match(str(text))
+    if not match:
+        raise ValueError(
+            f"Invalid pace {text!r}; use e.g. '7:30/mi', '4:40/km' or '7:20-7:40/mi'"
+        )
+    unit = (match.group(5) or "mi").lower()
+    unit = "km" if unit.startswith("k") else "mi"
+    meters = METERS_PER_MILE if unit == "mi" else 1000.0
+    first = int(match.group(1)) * 60 + int(match.group(2))
+    if match.group(3) is not None:
+        second = int(match.group(3)) * 60 + int(match.group(4))
+        fast_s, slow_s = sorted((first, second))
+        label = text.strip()
+    else:
+        if window_seconds < 0 or window_seconds >= first:
+            raise ValueError("pace_window_seconds must be >= 0 and smaller than the pace")
+        fast_s, slow_s = first - window_seconds, first + window_seconds
+        label = f"{first // 60}:{first % 60:02d}/{unit}"
+    if fast_s <= 0:
+        raise ValueError(f"pace {text!r} must be greater than 0:00")
+    fields = {
+        "targetType": {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "pace.zone"},
+        "targetValueOne": round(meters / fast_s, 7),
+        "targetValueTwo": round(meters / slow_s, 7),
+    }
+    return fields, label
+
+
+def _duration_label(seconds: int) -> str:
+    if seconds % 60 == 0:
+        return f"{seconds // 60}min"
+    if seconds > 60:
+        return f"{seconds // 60}:{seconds % 60:02d}"
+    return f"{seconds}s"
+
+
+def _build_pace_step(spec: Dict[str, Any], path: str, pace_window_seconds: int) -> dict:
+    kind = str(spec.get("type", "run")).strip().lower()
+    if kind not in _PACE_STEP_TYPES:
+        raise ValueError(
+            f"{path}.type {kind!r} is not one of: {', '.join(_PACE_STEP_TYPES)}"
+        )
+    step_type_id, step_type_key = _PACE_STEP_TYPES[kind]
+    step: Dict[str, Any] = {
+        "type": "ExecutableStepDTO",
+        "stepType": {"stepTypeId": step_type_id, "stepTypeKey": step_type_key},
+    }
+
+    distance = spec.get("distance")
+    seconds = spec.get("seconds")
+    if distance is not None and seconds is not None:
+        raise ValueError(f"{path} sets both distance and seconds; use one")
+    if distance is not None:
+        meters, unit, amount = _parse_distance(distance)
+        step["endCondition"] = {"conditionTypeId": 3, "conditionTypeKey": "distance"}
+        step["endConditionValue"] = round(meters, 3)
+        step["preferredEndConditionUnit"] = dict(unit)
+    elif seconds is not None:
+        try:
+            seconds = int(seconds)
+        except (TypeError, ValueError):
+            raise ValueError(f"{path}.seconds must be a whole number of seconds")
+        _require_minimum(1, **{f"{path}.seconds": seconds})
+        step["endCondition"] = {"conditionTypeId": 2, "conditionTypeKey": "time"}
+        step["endConditionValue"] = float(seconds)
+        amount = _duration_label(seconds)
+    else:
+        step["endCondition"] = {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}
+        step["endConditionValue"] = None
+        amount = "until lap"
+
+    pace = spec.get("pace")
+    hr_min, hr_max = spec.get("hr_min"), spec.get("hr_max")
+    if pace is not None and (hr_min is not None or hr_max is not None):
+        raise ValueError(f"{path} sets both pace and heart rate; use one target")
+    window = spec.get("pace_window_seconds", pace_window_seconds)
+    if pace is not None:
+        target_fields, target_label = _pace_target(pace, int(window))
+        step.update(target_fields)
+        target = f" at {target_label}"
+    elif hr_min is not None or hr_max is not None:
+        hr_fields, hr_label = _hr_target(None, hr_min, hr_max, prefix=f"{path}.")
+        step["targetType"] = {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"}
+        step.update(hr_fields)
+        target = f" at {hr_label}"
+    else:
+        step["targetType"] = {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"}
+        target = ""
+
+    default_names = {
+        "warmup": "warm up", "cooldown": "cool down", "run": "run",
+        "interval": "run", "recovery": "recovery jog", "rest": "rest",
+    }
+    description = spec.get("description")
+    if description is None:
+        description = f"{amount} {default_names[kind]}{target}"
+    step["description"] = str(description)
+    return step
+
+
+def build_pace_run_json(
+    name: str,
+    steps: List[Dict[str, Any]],
+    description: Optional[str] = None,
+    pace_window_seconds: int = 15,
+) -> dict:
+    """Build the Garmin Connect JSON for a run described in miles/km and paces.
+
+    Each step is a dict: type (warmup, run, cooldown, recovery, rest; default
+    run), one of distance ('1.5mi', '5km', '800m') or seconds (int) or neither
+    for a lap-button step, an optional target (pace like '7:30/mi' or
+    '7:20-7:40/mi', or hr_min + hr_max), optional pace_window_seconds and an
+    optional description. A repeat is {"repeat": N, "steps": [...]} and may
+    not be nested.
+    """
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("steps must be a non-empty list")
+    built: List[dict] = []
+    summary: List[str] = []
+    for index, spec in enumerate(steps):
+        path = f"steps[{index}]"
+        if not isinstance(spec, dict):
+            raise ValueError(f"{path} must be an object")
+        if "repeat" in spec:
+            try:
+                times = int(spec["repeat"])
+            except (TypeError, ValueError):
+                raise ValueError(f"{path}.repeat must be a whole number")
+            _require_minimum(1, **{f"{path}.repeat": times})
+            children_specs = spec.get("steps")
+            if not isinstance(children_specs, list) or not children_specs:
+                raise ValueError(f"{path}.steps must be a non-empty list")
+            children = []
+            for child_index, child in enumerate(children_specs):
+                child_path = f"{path}.steps[{child_index}]"
+                if not isinstance(child, dict):
+                    raise ValueError(f"{child_path} must be an object")
+                if "repeat" in child:
+                    raise ValueError(f"{child_path}: repeats cannot be nested")
+                children.append(_build_pace_step(child, child_path, pace_window_seconds))
+            built.append({
+                "type": "RepeatGroupDTO",
+                "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
+                "numberOfIterations": times,
+                "smartRepeat": False,
+                "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
+                "endConditionValue": float(times),
+                "workoutSteps": children,
+            })
+            summary.append(f"{times} x ({', '.join(c['description'] for c in children)})")
+        else:
+            step = _build_pace_step(spec, path, pace_window_seconds)
+            built.append(step)
+            summary.append(step["description"])
+
+    _number_steps(built)
+    return {
+        "workoutName": name,
+        "description": description if description is not None else "\n".join(summary),
+        "sportType": {"sportTypeId": 1, "sportTypeKey": "running"},
+        "workoutSegments": [{
+            "segmentOrder": 1,
+            "sportType": {"sportTypeId": 1, "sportTypeKey": "running"},
+            "workoutSteps": built,
+        }],
+    }
+
+
 # =============================================================================
 # MCP TOOLS
 # =============================================================================
@@ -748,6 +978,76 @@ def register_tools(app):
             return json.dumps(result, indent=2)
         except Exception as e:
             return f"Error creating run interval workout: {str(e)}"
+
+    @app.tool()
+    async def create_pace_run_workout(
+        name: str,
+        steps: List[Dict[str, Any]],
+        description: Optional[str] = None,
+        pace_window_seconds: int = 15,
+    ) -> str:
+        """Create a run from distances, durations and paces and upload it to Garmin Connect.
+
+        Use this for any run planned in miles/km or by pace: easy runs, tempo,
+        track intervals, long runs with a fast finish, pyramids. Distances and
+        paces are written the way a runner says them; the tool converts them to
+        Garmin's meters and meters-per-second and shows distances on the watch in
+        the unit you wrote. It only adds the workout to the library: schedule it
+        with schedule_workout. For time + heart-rate sessions the simpler
+        create_run_workout / create_run_interval_workout also work.
+
+        Each step is an object with:
+            type: "warmup", "run" (default), "cooldown", "recovery" (easy jog
+                between reps) or "rest" (walking/standing rest)
+            distance: e.g. "1.5mi", "5km", "800m"   -- or --
+            seconds: duration, e.g. 90               -- or neither, for a step
+                that lasts until the lap button is pressed
+            pace (optional): "7:30/mi", "4:40/km", or a range "7:20-7:40/mi".
+                A single pace becomes a window of +/- pace_window_seconds.
+            hr_min + hr_max (optional, instead of pace): custom bpm range
+            pace_window_seconds (optional): per-step override of the window
+            description (optional): text shown on the watch; generated if omitted
+        A step with no pace or heart rate has no target ("conversational" running).
+        A repeat is {"repeat": N, "steps": [...]}; repeats can't be nested. Write
+        ladders and pyramids (different distance each rep) as separate steps.
+
+        Example -- 6 x 800m at 6:45/mi with 90 s walking rest:
+            steps=[
+              {"type": "warmup", "distance": "1.25mi"},
+              {"repeat": 6, "steps": [
+                {"distance": "800m", "pace": "6:45/mi"},
+                {"type": "rest", "seconds": 90}]},
+              {"type": "cooldown", "distance": "1mi"}]
+
+        Args:
+            name: Workout name. Max 256 characters: Garmin SILENTLY TRUNCATES longer names.
+            steps: The steps, as described above.
+            description: Workout description; defaults to one line per step.
+            pace_window_seconds: Width of the target window either side of a single
+                pace, in seconds per mile/km (default 15).
+        """
+        try:
+            workout_json = build_pace_run_json(
+                name=name,
+                steps=steps,
+                description=description,
+                pace_window_seconds=pace_window_seconds,
+            )
+            result = garmin_client.upload_workout(workout_json)
+
+            if isinstance(result, dict):
+                curated = {
+                    "status": "success",
+                    "workout_id": result.get("workoutId"),
+                    "name": result.get("workoutName"),
+                    "description": workout_json["description"],
+                    "message": "Workout uploaded successfully",
+                }
+                curated = {k: v for k, v in curated.items() if v is not None}
+                return json.dumps(curated, indent=2)
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return f"Error creating pace run workout: {str(e)}"
 
 
     @app.tool()

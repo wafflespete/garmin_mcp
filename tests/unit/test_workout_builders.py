@@ -9,6 +9,7 @@ from garmin_mcp.workout_builders import (
     build_strength_json,
     build_run_json,
     build_run_interval_json,
+    build_pace_run_json,
 )
 
 SNAPSHOT_DIR = os.path.join(os.path.dirname(__file__), "..", "fixtures", "captured")
@@ -536,6 +537,12 @@ def test_build_strength_json_two_multi_set_exercises_have_distinct_orders():
         INTERVAL_RUNNING_TEMPLATE,
         TEMPO_RUN_TEMPLATE,
         STRENGTH_CIRCUIT_TEMPLATE,
+        build_pace_run_json("p", [
+            {"type": "warmup", "distance": "1mi"},
+            {"repeat": 4, "steps": [{"distance": "400m", "pace": "6:00/mi"}, {"type": "rest", "seconds": 60}]},
+            {"repeat": 2, "steps": [{"seconds": 20}, {"type": "recovery", "seconds": 60}]},
+            {"type": "cooldown", "distance": "1mi"},
+        ]),
     ],
     ids=[
         "walk_run",
@@ -548,7 +555,138 @@ def test_build_strength_json_two_multi_set_exercises_have_distinct_orders():
         "interval_running_template",
         "tempo_run_template",
         "strength_circuit_template",
+        "pace_run",
     ],
 )
 def test_every_builder_and_template_numbers_steps_depth_first(workout):
     _assert_depth_first_numbering(workout)
+
+
+# -----------------------------------------------------------------------------
+# build_pace_run_json
+# -----------------------------------------------------------------------------
+
+
+def _steps(workout):
+    return workout["workoutSegments"][0]["workoutSteps"]
+
+
+def test_pace_run_matches_partner_app_pace_encoding():
+    """Pace targets match what Garmin Connect partner apps push.
+
+    Reference values come from a Runna workout read back from Garmin Connect:
+    "0.12mi at 5:10/mi" was stored as targetValueOne=5.4553898 (4:55/mi, the
+    faster speed) and targetValueTwo=4.9518154 (5:25/mi), i.e. +/-15 s.
+    """
+    workout = build_pace_run_json("Rep", [{"distance": "0.12mi", "pace": "5:10/mi"}])
+    step = _steps(workout)[0]
+    assert step["targetType"] == {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "pace.zone"}
+    assert step["targetValueOne"] == pytest.approx(5.4553898, abs=1e-4)
+    assert step["targetValueTwo"] == pytest.approx(4.9518154, abs=1e-4)
+    assert step["targetValueOne"] > step["targetValueTwo"]
+    assert step["endCondition"] == {"conditionTypeId": 3, "conditionTypeKey": "distance"}
+    assert step["endConditionValue"] == pytest.approx(193.121, abs=1e-3)
+    assert step["preferredEndConditionUnit"]["unitKey"] == "mile"
+
+
+def test_pace_run_explicit_range_and_km_pace():
+    workout = build_pace_run_json("Tempo", [
+        {"distance": "5km", "pace": "4:40-4:50/km"},
+        {"distance": "1mi", "pace": "7:45-7:15/mi"},
+    ])
+    km_step, mile_step = _steps(workout)
+    assert km_step["targetValueOne"] == pytest.approx(1000 / 280, abs=1e-6)
+    assert km_step["targetValueTwo"] == pytest.approx(1000 / 290, abs=1e-6)
+    assert km_step["endConditionValue"] == 5000.0
+    assert km_step["preferredEndConditionUnit"]["unitKey"] == "kilometer"
+    # A range written slow-to-fast is still stored fast first.
+    assert mile_step["targetValueOne"] == pytest.approx(1609.344 / 435, abs=1e-6)
+    assert mile_step["targetValueTwo"] == pytest.approx(1609.344 / 465, abs=1e-6)
+
+
+def test_pace_run_interval_shape_and_numbering():
+    workout = build_pace_run_json("6x800", [
+        {"type": "warmup", "distance": "1.25mi"},
+        {"type": "rest", "seconds": 90},
+        {"repeat": 6, "steps": [
+            {"distance": "800m", "pace": "6:45/mi"},
+            {"type": "rest", "seconds": 90},
+        ]},
+        {"type": "cooldown", "distance": "1mi"},
+    ])
+    steps = _steps(workout)
+    assert [s["stepOrder"] for s in steps] == [1, 2, 3, 6]
+    group = steps[2]
+    assert group["type"] == "RepeatGroupDTO"
+    assert group["stepType"] == {"stepTypeId": 6, "stepTypeKey": "repeat"}
+    assert group["numberOfIterations"] == 6
+    assert group["endCondition"] == {"conditionTypeId": 7, "conditionTypeKey": "iterations"}
+    assert group["endConditionValue"] == 6.0
+    assert [c["stepOrder"] for c in group["workoutSteps"]] == [4, 5]
+    rep, rest = group["workoutSteps"]
+    assert rep["endConditionValue"] == 800.0
+    assert rep["preferredEndConditionUnit"]["unitKey"] == "meter"
+    assert rest["stepType"] == {"stepTypeId": 5, "stepTypeKey": "rest"}
+    assert rest["endCondition"] == {"conditionTypeId": 2, "conditionTypeKey": "time"}
+    assert rest["targetType"]["workoutTargetTypeKey"] == "no.target"
+    assert steps[0]["endConditionValue"] == pytest.approx(2011.68, abs=1e-3)
+    assert workout["sportType"] == {"sportTypeId": 1, "sportTypeKey": "running"}
+    assert workout["workoutSegments"][0]["sportType"] == workout["sportType"]
+
+
+def test_pace_run_generates_descriptions_and_keeps_given_ones():
+    workout = build_pace_run_json("Long", [
+        {"distance": "5mi"},
+        {"distance": "1mi", "pace": "6:25/mi", "description": "Hotspot mile"},
+        {"type": "rest", "seconds": 90},
+    ])
+    descriptions = [s["description"] for s in _steps(workout)]
+    assert descriptions == ["5mi run", "Hotspot mile", "1:30 rest"]
+    assert workout["description"] == "5mi run\nHotspot mile\n1:30 rest"
+    custom = build_pace_run_json("Long", [{"distance": "5mi"}], description="Easy day")
+    assert custom["description"] == "Easy day"
+
+
+def test_pace_run_lap_button_and_hr_targets():
+    workout = build_pace_run_json("Easy", [
+        {"type": "warmup"},
+        {"seconds": 1800, "hr_min": 147, "hr_max": 160},
+    ])
+    lap, run = _steps(workout)
+    assert lap["endCondition"] == {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}
+    assert lap["endConditionValue"] is None
+    assert run["targetType"] == {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"}
+    assert (run["targetValueOne"], run["targetValueTwo"]) == (147.0, 160.0)
+    assert "zoneNumber" not in run
+
+
+def test_pace_run_window_override():
+    wide = build_pace_run_json("W", [{"distance": "1mi", "pace": "8:00/mi"}], pace_window_seconds=30)
+    step_override = build_pace_run_json(
+        "W", [{"distance": "1mi", "pace": "8:00/mi", "pace_window_seconds": 0}]
+    )
+    step = _steps(wide)[0]
+    assert step["targetValueOne"] == pytest.approx(1609.344 / 450, abs=1e-6)
+    assert step["targetValueTwo"] == pytest.approx(1609.344 / 510, abs=1e-6)
+    exact = _steps(step_override)[0]
+    assert exact["targetValueOne"] == exact["targetValueTwo"]
+
+
+@pytest.mark.parametrize("steps,message", [
+    ([], "non-empty"),
+    ([{"distance": "fast"}], "Invalid distance"),
+    ([{"distance": "0mi"}], "greater than 0"),
+    ([{"distance": "1mi", "seconds": 60}], "both distance and seconds"),
+    ([{"seconds": 0}], "seconds must be >= 1"),
+    ([{"distance": "1mi", "pace": "quick"}], "Invalid pace"),
+    ([{"distance": "1mi", "pace": "7:30/mi", "hr_min": 140, "hr_max": 150}], "pace and heart rate"),
+    ([{"distance": "1mi", "hr_min": 150}], "hr_min and"),
+    ([{"type": "sprint", "distance": "1mi"}], "is not one of"),
+    ([{"repeat": 0, "steps": [{"distance": "400m"}]}], "repeat must be >= 1"),
+    ([{"repeat": 2, "steps": []}], "non-empty list"),
+    ([{"repeat": 2, "steps": [{"repeat": 2, "steps": [{"distance": "400m"}]}]}], "cannot be nested"),
+    ([{"distance": "1mi", "pace": "0:10/mi"}], "pace_window_seconds"),
+])
+def test_pace_run_rejects_bad_steps(steps, message):
+    with pytest.raises(ValueError, match=message):
+        build_pace_run_json("Bad", steps)
