@@ -8,13 +8,13 @@ from mcp.server.fastmcp import FastMCP
 import garmin_mcp
 from garmin_mcp import tool_profiles
 from garmin_mcp.tool_profiles import TOOL_PROFILES, resolve_tool_profile
-from scripts.generate_dxt_tools import MODULES
+from scripts.generate_dxt_tools import MODULES, OPTIONAL_MODULES
 
 
 def _registered_tool_names():
     app = FastMCP("profile coverage")
     proxy = garmin_mcp._ToolFilter(app, set(), set())
-    for module in MODULES:
+    for module in MODULES + OPTIONAL_MODULES:
         module.configure(object())
         module.register_tools(proxy)
     return {tool.name for tool in asyncio.run(app.list_tools())}

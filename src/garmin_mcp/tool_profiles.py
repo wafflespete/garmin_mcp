@@ -170,6 +170,15 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "schedule_week",
         # calendar_events
         "get_calendar_events",
+        # wafflesweat (registered only when WAFFLESWEAT_URL is set)
+        "delete_lift_plan",
+        "get_lift_exercise_history",
+        "get_lift_plans",
+        "get_lift_records",
+        "get_lift_sessions",
+        "list_lift_exercises",
+        "move_lift_plan",
+        "plan_lift_workout",
     }
 )
 

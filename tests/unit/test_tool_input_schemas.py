@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 from mcp.server.fastmcp import FastMCP
 
-from scripts.generate_dxt_tools import MODULES
+from scripts.generate_dxt_tools import MODULES, OPTIONAL_MODULES
 
 
 def _accepts_null(schema):
@@ -23,7 +23,7 @@ def test_parameters_defaulting_to_none_accept_null():
     validation error before the tool runs.
     """
     app = FastMCP("input schema contract")
-    for module in MODULES:
+    for module in MODULES + OPTIONAL_MODULES:
         module.configure(Mock())
         module.register_tools(app)
 
