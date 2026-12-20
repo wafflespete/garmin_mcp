@@ -1458,3 +1458,76 @@ async def test_delete_activity_exception(
 
     assert "Error deleting activity" in result[0][0].text
     assert "Garmin API error" in result[0][0].text
+
+
+@pytest.mark.asyncio
+async def test_upload_strength_activity_shares_and_names(
+    app_with_activity_management, mock_garmin_client, tmp_path
+):
+    """upload_strength_activity uploads a FIT file (shared) and sets the title."""
+    seen = {}
+
+    def fake_upload(path):
+        with open(path, "rb") as f:
+            seen["data"] = f.read()
+        return {"detailedImportResult": {"uploadId": 7, "successes": [{"internalId": 555}],
+                                         "failures": []}}
+
+    mock_garmin_client.upload_activity.side_effect = fake_upload
+    result = await app_with_activity_management.call_tool(
+        "upload_strength_activity",
+        {"start_time": "2026-12-19T18:00:00-06:00", "duration_seconds": 3000,
+         "sets": [{"category": "SQUAT", "reps": 5, "weight_lb": 135}],
+         "activity_name": "Leg day"},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["success"] is True
+    assert data["activity_id"] == 555
+    assert data["sets_in_file"] == 1
+    assert data["shared_with_partners"] is True
+    assert seen["data"][8:12] == b".FIT"
+    mock_garmin_client.import_activity.assert_not_called()
+    mock_garmin_client.set_activity_name.assert_called_once_with(555, "Leg day")
+
+
+@pytest.mark.asyncio
+async def test_upload_strength_activity_private_import(
+    app_with_activity_management, mock_garmin_client
+):
+    """share_with_partners=False imports without forwarding to partners."""
+    mock_garmin_client.import_activity.return_value = {
+        "detailedImportResult": {"uploadId": 8, "successes": [], "failures": []}}
+    result = await app_with_activity_management.call_tool(
+        "upload_strength_activity",
+        {"start_time": "2026-12-19T18:00", "duration_seconds": 600,
+         "share_with_partners": False},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["activity_id"] is None
+    assert "still processing" in data["note"]
+    mock_garmin_client.upload_activity.assert_not_called()
+    mock_garmin_client.set_activity_name.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_upload_strength_activity_rejects_bad_input_before_sending(
+    app_with_activity_management, mock_garmin_client
+):
+    result = await app_with_activity_management.call_tool(
+        "upload_strength_activity", {"start_time": "2026-12-19", "duration_seconds": 600})
+    assert "time of day" in result[0][0].text
+    result = await app_with_activity_management.call_tool(
+        "upload_strength_activity",
+        {"start_time": "2026-12-19T18:00", "duration_seconds": 600, "sets": [{"reps": 3}]})
+    assert "category is required" in result[0][0].text
+    mock_garmin_client.upload_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_upload_strength_activity_exception(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.upload_activity.side_effect = Exception("API Error 409 - Duplicate Activity")
+    result = await app_with_activity_management.call_tool(
+        "upload_strength_activity", {"start_time": "2026-12-19T18:00", "duration_seconds": 600})
+    assert "Error" in result[0][0].text

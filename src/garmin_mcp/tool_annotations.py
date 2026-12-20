@@ -37,6 +37,7 @@ ADDITIVE_TOOLS = frozenset(
         "set_blood_pressure",
         "set_fit_download_dir",
         "upload_course",
+        "upload_strength_activity",
         "upload_workout",
         "upload_workouts",
         "upsert_and_log",

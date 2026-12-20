@@ -688,6 +688,10 @@
       "description": "Upload a GPX file as a Garmin Connect Course."
     },
     {
+      "name": "upload_strength_activity",
+      "description": "Upload a strength session logged outside a watch as a real Garmin activity."
+    },
+    {
       "name": "upload_workout",
       "description": "Upload a workout from JSON data"
     },

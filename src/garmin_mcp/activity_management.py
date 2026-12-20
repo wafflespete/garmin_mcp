@@ -1186,6 +1186,107 @@ def register_tools(app):
             return tracker.error(e)
 
     @app.tool()
+    async def upload_strength_activity(
+        start_time: str,
+        duration_seconds: int,
+        sets: Optional[List[Dict[str, Any]]] = None,
+        activity_name: str = "",
+        share_with_partners: bool = True,
+    ) -> str:
+        """Upload a strength session logged outside a watch as a real Garmin activity.
+
+        Builds a FIT activity file (sport: strength training) and uploads it.
+        Unlike create_manual_activity, an uploaded file is treated like a
+        device sync, so with share_with_partners=True Garmin forwards it to
+        connected apps such as Strava, under that app's own privacy settings.
+        With share_with_partners=False it is imported to Garmin only.
+
+        The file holds only what is passed: no heart rate or calories are
+        invented. Leave sets out to share just that a workout happened; pass
+        them to include exercises, reps and weights in the file (and so in
+        anything Garmin forwards it to). Exercise keys are Garmin's, as in
+        set_activity_exercise_sets; unknown keys are recorded as "unknown".
+
+        Uploading is not idempotent and Garmin rejects a file that duplicates
+        an existing activity's start time. If the result says
+        write_committed="unknown", check get_activities_by_date before retrying.
+
+        Args:
+            start_time: Start, YYYY-MM-DDTHH:MM[:SS], in GARMIN_TZ (or UTC) unless
+                it carries a UTC offset
+            duration_seconds: Session length in seconds
+            sets: Optional active sets in order. Each: category (required),
+                exercise_name, reps, weight_kg or weight_lb, duration_seconds,
+                rest_seconds
+            activity_name: Optional Garmin title, set after the upload. Partners
+                may already have received Garmin's default title by then.
+            share_with_partners: Let Garmin forward the activity to connected
+                apps such as Strava (default True)
+        """
+        from garmin_mcp.local_time import resolve_local_time
+        from garmin_mcp.strength_fit import build_strength_fit, parse_sets
+        import os
+        import tempfile
+
+        try:
+            if len(start_time.strip()) <= 10:
+                return "Error: start_time needs a time of day (YYYY-MM-DDTHH:MM)"
+            start = resolve_local_time(start_time)
+            parsed_sets = parse_sets(sets or [])
+            data = build_strength_fit(start, duration_seconds, parsed_sets)
+        except ValueError as e:
+            return f"Error: {e}"
+
+        tracker = WriteTracker("upload_strength_activity", "Error uploading strength activity")
+        try:
+            stamp = start.strftime("%Y%m%d-%H%M%S")
+            fd, path = tempfile.mkstemp(prefix=f"strength-{stamp}-", suffix=".fit")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                tracker.sending()
+                if share_with_partners:
+                    result = garmin_client.upload_activity(path)
+                else:
+                    result = garmin_client.import_activity(path)
+                tracker.committed()
+            finally:
+                os.unlink(path)
+
+            detail = (result or {}).get("detailedImportResult") or {}
+            successes = detail.get("successes") or []
+            failures = detail.get("failures") or []
+            activity_id = successes[0].get("internalId") if successes else None
+            out: Dict[str, Any] = {
+                "success": not failures,
+                "activity_id": activity_id,
+                "upload_id": detail.get("uploadId"),
+                "shared_with_partners": share_with_partners,
+                "start_time": start.isoformat(timespec="seconds"),
+                "duration_seconds": duration_seconds,
+                "sets_in_file": len(parsed_sets),
+            }
+            if failures:
+                out["failures"] = [
+                    {"messages": [m.get("content") for m in (fl.get("messages") or [])]}
+                    for fl in failures
+                ]
+            elif activity_id is None:
+                out["note"] = (
+                    "Garmin accepted the file but is still processing it; "
+                    "find the activity with get_activities_by_date"
+                )
+            if activity_id and activity_name.strip():
+                try:
+                    garmin_client.set_activity_name(activity_id, activity_name.strip())
+                    out["activity_name"] = activity_name.strip()
+                except Exception as e:  # the upload itself succeeded
+                    out["activity_name_error"] = str(e)
+            return json.dumps(out, indent=2)
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
     async def delete_activity(
         activity_id: Union[int, str], confirm: bool = False
     ) -> str:

@@ -123,6 +123,7 @@ ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
         "set_activity_name",
         "set_activity_type",
         "set_perceived_effort",
+        "upload_strength_activity",
         # activity_analysis
         "download_activity_file",
         "get_activity_fit_data",
