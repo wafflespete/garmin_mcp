@@ -471,6 +471,37 @@ def _resolve_stateless_http() -> bool:
     )
 
 
+def _resolve_transport_security(http_host: str):
+    """Read GARMIN_MCP_ALLOWED_HOSTS (comma-separated extra Host header values).
+
+    FastMCP turns on DNS-rebinding protection when the server binds to a
+    loopback address and then only accepts Host headers naming localhost.
+    Behind a reverse proxy that keeps the public Host header (Tailscale
+    Funnel/serve, for one) every request then fails with 421 "Invalid Host
+    header". Listing the public name here keeps the protection on and adds it
+    to the allowed hosts. A bare name also matches any port ("name:*").
+    Returns None (FastMCP's default) when the variable is unset.
+    """
+    raw = os.getenv("GARMIN_MCP_ALLOWED_HOSTS", "")
+    extra = [h.strip() for h in raw.split(",") if h.strip()]
+    if not extra:
+        return None
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+    for h in extra:
+        hosts.append(h)
+        if ":" not in h.rsplit("]", 1)[-1]:
+            hosts.append(f"{h}:*")
+        origins.append(f"https://{h}")
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+    )
+
+
 def _resolve_instructions() -> "str | None":
     """Read GARMIN_MCP_INSTRUCTIONS_FILE. Raises ValueError if the file can't be read.
 
@@ -787,6 +818,7 @@ def main():
     #   GARMIN_MCP_HOST      - bind address for HTTP transports (default 127.0.0.1)
     #   GARMIN_MCP_PORT      - bind port for HTTP transports (default 8000)
     #   GARMIN_MCP_STATELESS_HTTP - true to run streamable-http without sessions
+    #   GARMIN_MCP_ALLOWED_HOSTS - extra Host headers to accept behind a proxy
     try:
         email, password = load_credentials()
         profile_tools = _resolve_tool_profile()
@@ -794,6 +826,7 @@ def main():
         transport, http_host, http_port = _parse_transport_config()
         stateless_http = _resolve_stateless_http()
         instructions = _resolve_instructions()
+        transport_security = _resolve_transport_security(http_host)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
@@ -834,6 +867,7 @@ def main():
         host=http_host,
         port=http_port,
         stateless_http=stateless_http,
+        transport_security=transport_security,
     )
     app = _ToolFilter(fastmcp, enabled_tools, disabled_tools, profile_tools)
     if profile_tools is not None:
