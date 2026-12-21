@@ -470,6 +470,28 @@ def _resolve_stateless_http() -> bool:
     )
 
 
+def _resolve_instructions() -> "str | None":
+    """Read GARMIN_MCP_INSTRUCTIONS_FILE. Raises ValueError if the file can't be read.
+
+    The file's text is sent to clients at initialize as the server's
+    instructions, which clients such as Claude add to the model's context.
+    It lets a deployment describe the athlete and how the assistant should
+    use the tools (units, plans already on the calendar, how much autonomy it
+    has) without changing code. Unset or empty means no instructions.
+    """
+    path = os.getenv("GARMIN_MCP_INSTRUCTIONS_FILE", "").strip()
+    if not path:
+        return None
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as f:
+            text = f.read().strip()
+    except OSError as exc:
+        raise ValueError(
+            f"Cannot read GARMIN_MCP_INSTRUCTIONS_FILE {path!r}: {exc.strerror or exc}"
+        ) from exc
+    return text or None
+
+
 def _off_event_loop(fn):
     """Run a tool body on a worker thread so it cannot block the event loop.
 
@@ -770,6 +792,7 @@ def main():
         enabled_tools, disabled_tools = _resolve_tool_filters()
         transport, http_host, http_port = _parse_transport_config()
         stateless_http = _resolve_stateless_http()
+        instructions = _resolve_instructions()
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
@@ -806,6 +829,7 @@ def main():
     # host/port only matter for the HTTP transports; stdio ignores them.
     fastmcp = FastMCP(
         "Garmin Connect v1.0",
+        instructions=instructions,
         host=http_host,
         port=http_port,
         stateless_http=stateless_http,

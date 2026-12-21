@@ -100,6 +100,10 @@
       "description": "Log a manual activity in Garmin Connect \u2014 useful for activities done without a watch."
     },
     {
+      "name": "create_pace_run_workout",
+      "description": "Create a run from distances, durations and paces and upload it to Garmin Connect."
+    },
+    {
       "name": "create_run_interval_workout",
       "description": "Create a repeat-based interval run workout and upload it to Garmin Connect."
     },

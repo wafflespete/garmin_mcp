@@ -592,3 +592,65 @@ async def test_create_run_interval_workout_rejects_single_recovery_bound(
     assert "Error creating run interval workout" in text
     assert "recovery_hr_min and recovery_hr_max must both be provided together" in text
     mock_garmin_client.upload_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_pace_run_workout_success(app_with_builders, mock_garmin_client):
+    """create_pace_run_workout uploads converted steps and returns the workout_id."""
+    mock_garmin_client.upload_workout.return_value = {
+        "workoutId": 2222222222,
+        "workoutName": "Tempo 3mi @ 7:30",
+    }
+
+    result = await app_with_builders.call_tool(
+        "create_pace_run_workout",
+        {
+            "name": "Tempo 3mi @ 7:30",
+            "steps": [
+                {"type": "warmup", "distance": "1mi"},
+                {"distance": "3mi", "pace": "7:30/mi"},
+                {"type": "cooldown", "distance": "1mi"},
+            ],
+        },
+    )
+
+    payload = json.loads(result[0][0].text)
+    assert payload["status"] == "success"
+    assert payload["workout_id"] == 2222222222
+    assert payload["description"] == "1mi warm up\n3mi run at 7:30/mi\n1mi cool down"
+
+    uploaded = mock_garmin_client.upload_workout.call_args[0][0]
+    tempo = uploaded["workoutSegments"][0]["workoutSteps"][1]
+    assert tempo["endConditionValue"] == pytest.approx(4828.032)
+    assert tempo["targetType"]["workoutTargetTypeKey"] == "pace.zone"
+    assert tempo["targetValueOne"] == pytest.approx(1609.344 / 435, abs=1e-6)
+    assert tempo["targetValueTwo"] == pytest.approx(1609.344 / 465, abs=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_create_pace_run_workout_exception(app_with_builders, mock_garmin_client):
+    """create_pace_run_workout returns an error string when the API raises."""
+    mock_garmin_client.upload_workout.side_effect = Exception("Upload failed")
+
+    result = await app_with_builders.call_tool(
+        "create_pace_run_workout",
+        {"name": "Easy", "steps": [{"distance": "4mi"}]},
+    )
+
+    assert "Error creating pace run workout" in result[0][0].text
+    assert "Upload failed" in result[0][0].text
+
+
+@pytest.mark.asyncio
+async def test_create_pace_run_workout_rejects_bad_steps_before_upload(
+    app_with_builders, mock_garmin_client
+):
+    """Invalid steps are reported without calling Garmin."""
+    result = await app_with_builders.call_tool(
+        "create_pace_run_workout",
+        {"name": "Bad", "steps": [{"distance": "1mi", "pace": "fast"}]},
+    )
+
+    assert "Error creating pace run workout" in result[0][0].text
+    assert "Invalid pace" in result[0][0].text
+    mock_garmin_client.upload_workout.assert_not_called()
