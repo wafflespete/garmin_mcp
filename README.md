@@ -418,6 +418,38 @@ Use either `zoneNumber` or `targetValueOne` / `targetValueTwo` on a target, not
 both. Garmin treats the named zone as authoritative and silently discards a
 coexisting custom range, so the upload tools reject that ambiguous shape.
 
+## WaffleSweat lifting tools (optional)
+
+When `WAFFLESWEAT_URL` is set, the server also registers eight tools that read and write strength
+plans in a self-hosted WaffleSweat workout tracker through its `/api/lifts`
+API, so an assistant can plan lifting sessions straight into the app. Without the variable none of
+them is registered.
+
+| Variable | Meaning |
+|---|---|
+| `WAFFLESWEAT_URL` | Base URL of the WaffleSweat backend, e.g. `http://127.0.0.1:8787` |
+| `WAFFLESWEAT_TOKEN` / `WAFFLESWEAT_TOKEN_FILE` | Its bearer token (`API_TOKEN` on the backend), if it has one |
+
+All weights are lb and all dates `YYYY-MM-DD`. Reads of `/api/lifts` are cached for 30 s and every
+write clears the cache; each request times out after 15 s.
+
+| Tool | What it does |
+|---|---|
+| `get_lift_plans(start_date?, end_date?)` | Planned lifts (native and StrengthLog) with id, status and target sets |
+| `plan_lift_workout(date, name, exercises, comment?, plan_id?, create_custom=false)` | Create, or replace by `plan_id`, a native plan. Names get a `Duet · ` prefix |
+| `move_lift_plan(plan_id, date)` | Move a native plan |
+| `delete_lift_plan(plan_id)` | Delete a native plan. StrengthLog plans (`sp…` ids) are read-only |
+| `get_lift_sessions(start_date?, end_date?, exercise?, limit=30)` | Logged sessions with sets like `135×8, 135×8, 135×7` |
+| `get_lift_exercise_history(exercise, limit=10)` | Per-session sets, top set, Epley e1RM and volume |
+| `get_lift_records(exercise)` | Best e1RM, heaviest set, rep maxes 1-12, last sessions (warm-ups excluded) |
+| `list_lift_exercises(query?, muscle?)` | Exercise library plus custom exercises |
+
+Each `plan_lift_workout` exercise is `{"exercise": "Bench Press", "note": "8 to 10 reps", "rest_sec": 150,
+"superset_group": 1, "sets": [{"weight_lb": 145, "reps": 8, "reps_max": 10, "kind": "working", "count": 3}]}`.
+Exercise names or library ids match case- and space-insensitively; an unknown name is an error that
+lists close matches, unless `create_custom=true` creates a custom exercise. The tools are in the
+`workouts` profile.
+
 ## One-click Install (Claude Desktop)
 
 The easiest way to add this server to Claude Desktop is via the `.dxt` Desktop Extension file — no JSON editing required.

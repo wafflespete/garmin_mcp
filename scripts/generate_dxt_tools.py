@@ -30,6 +30,7 @@ from garmin_mcp import (
     weight_management,
     womens_health,
     workout_builders,
+    wafflesweat,
     workouts,
 )
 
@@ -53,6 +54,10 @@ MODULES = [
     activity_analysis,
     calendar_events,
 ]
+
+# Modules main() registers only when configured (WAFFLESWEAT_URL). Left out of
+# the Desktop Extension manifest; coverage tests register them too.
+OPTIONAL_MODULES = [wafflesweat]
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "dxt" / "manifest.json"
 

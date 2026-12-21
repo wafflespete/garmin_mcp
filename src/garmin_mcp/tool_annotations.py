@@ -55,12 +55,15 @@ DESTRUCTIVE_TOOLS = frozenset(
         "delete_course",
         "delete_custom_food",
         "delete_food_log",
+        "delete_lift_plan",
         "delete_weigh_ins",
         "delete_workout",
         "delete_workouts",
         "download_activity_file",
         "download_course_gpx",
         "download_workout",
+        "move_lift_plan",
+        "plan_lift_workout",
         "remove_gear_from_activity",
         "reschedule_workout",
         "set_activity_description",
@@ -83,7 +86,7 @@ DESTRUCTIVE_TOOLS = frozenset(
 # arguments. Batch scheduling can also upload an inline workout, so it is
 # intentionally excluded even though its existing-workout path is guarded.
 IDEMPOTENT_TOOLS = frozenset(
-    {"reschedule_workout", "schedule_week", "schedule_workout"}
+    {"move_lift_plan", "reschedule_workout", "schedule_week", "schedule_workout"}
 )
 
 
@@ -207,6 +210,12 @@ READ_ONLY_TOOLS = frozenset(
         "get_workout_by_id",
         "get_workouts",
         "search_foods",
+        # WaffleSweat lifting (optional module, see wafflesweat.py)
+        "get_lift_exercise_history",
+        "get_lift_plans",
+        "get_lift_records",
+        "get_lift_sessions",
+        "list_lift_exercises",
     }
 )
 
